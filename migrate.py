@@ -9,6 +9,7 @@ Usage:
 """
 
 import argparse
+import json
 import logging
 import os
 import sys
@@ -378,6 +379,41 @@ def process_single(fc, hrid, ref_data, collections, args):
     log.info("--single result: %s for instance %s", result, hrid)
 
 
+def _instance_id_batch(fc, after_id, batch_size):
+    """
+    Return the next batch of unsuppressed MARC instance IDs, in UUID order,
+    strictly after after_id (or from the start if after_id is None).
+
+    Keyset pagination on the immutable instance UUID keeps the walk stable while
+    this script (and anyone else) modifies records: unlike offset paging over
+    SRS, records can't shift between pages, so none are skipped or repeated.
+    """
+    query = 'source=="MARC" and discoverySuppress=false'
+    if after_id:
+        query += f' and id>"{after_id}"'
+    query += " sortBy id"
+    instances = fc.folio_get(
+        "/instance-storage/instances",
+        key="instances",
+        query_params={"query": query, "limit": batch_size},
+    )
+    return [inst["id"] for inst in instances]
+
+
+def _source_records_for_instances(fc, instance_ids):
+    """Fetch the current SRS MARC_BIB records for a list of instance IDs."""
+    result = fc.folio_post(
+        "/source-storage/source-records",
+        payload=json.dumps(instance_ids),
+        query_params={
+            "idType": "INSTANCE",
+            "recordType": "MARC_BIB",
+            "deleted": "false",
+        },
+    )
+    return (result or {}).get("sourceRecords", [])
+
+
 def process_all(fc, ref_data, collections, args):
     state = StateManager(os.environ.get("STATE_FILE", "migration_state.json"))
     if state.is_complete:
@@ -385,26 +421,23 @@ def process_all(fc, ref_data, collections, args):
         return
 
     batch_size = int(os.environ.get("BATCH_SIZE", "100"))
-    offset = state.resume_offset
-    log.info("Starting from offset %d", offset)
+    last_id = state.last_instance_id
+    log.info("Starting after instance id %s", last_id or "(beginning)")
 
     with _unmatched_log() as unmatched_fh, _po_log() as po_fh, _rederivation_log() as rederivation_fh:
         while True:
-            log.info("Fetching batch at offset %d", offset)
-            batch = fc.folio_get(
-                "/source-storage/source-records",
-                key="sourceRecords",
-                query_params={
-                    "recordType": "MARC_BIB",
-                    "suppressFromDiscovery": "false",
-                    "deleted": "false",
-                    "orderBy": "order,ASC",
-                    "limit": batch_size,
-                    "offset": offset,
-                },
-            )
-            if not batch:
+            log.info("Fetching batch after instance id %s", last_id or "(beginning)")
+            instance_ids = _instance_id_batch(fc, last_id, batch_size)
+            if not instance_ids:
                 break
+
+            batch = _source_records_for_instances(fc, instance_ids)
+            found = {
+                sr.get("externalIdsHolder", {}).get("instanceId") for sr in batch
+            }
+            missing = [iid for iid in instance_ids if iid not in found]
+            for missing_id in missing:
+                log.warning("No SRS MARC record found for instance %s", missing_id)
 
             processed = skipped = errors = 0
             for sr in batch:
@@ -428,10 +461,11 @@ def process_all(fc, ref_data, collections, args):
                     inst_id = sr.get("externalIdsHolder", {}).get("instanceId", "?")
                     log.exception("Error processing instance %s", inst_id)
 
-            offset += len(batch)
-            state.record_batch(offset, processed, skipped, errors)
+            skipped += len(missing)
+            last_id = instance_ids[-1]
+            state.record_batch(last_id, processed, skipped, errors)
 
-            if len(batch) < batch_size:
+            if len(instance_ids) < batch_size:
                 break
 
     state.mark_complete()

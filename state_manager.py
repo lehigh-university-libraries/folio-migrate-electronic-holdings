@@ -9,7 +9,7 @@ import pathlib
 log = logging.getLogger(__name__)
 
 _DEFAULTS = {
-    "last_completed_offset": 0,
+    "last_instance_id": None,
     "processed_count": 0,
     "skipped_count": 0,
     "error_count": 0,
@@ -34,23 +34,24 @@ class StateManager:
             json.dump(self.state, f, indent=2)
 
     @property
-    def resume_offset(self):
-        return self.state["last_completed_offset"]
+    def last_instance_id(self):
+        """UUID of the last instance in the last completed batch, or None."""
+        return self.state["last_instance_id"]
 
     @property
     def is_complete(self):
         return self.state["completed"]
 
-    def record_batch(self, new_offset, processed, skipped, errors):
-        self.state["last_completed_offset"] = new_offset
+    def record_batch(self, last_instance_id, processed, skipped, errors):
+        self.state["last_instance_id"] = last_instance_id
         self.state["processed_count"] += processed
         self.state["skipped_count"] += skipped
         self.state["error_count"] += errors
         self.save()
         log.info(
-            "Batch done. offset=%d processed=%d skipped=%d errors=%d | "
+            "Batch done. last_instance_id=%s processed=%d skipped=%d errors=%d | "
             "totals: processed=%d skipped=%d errors=%d",
-            new_offset, processed, skipped, errors,
+            last_instance_id, processed, skipped, errors,
             self.state["processed_count"],
             self.state["skipped_count"],
             self.state["error_count"],

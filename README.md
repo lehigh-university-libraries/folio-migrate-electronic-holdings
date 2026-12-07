@@ -58,7 +58,13 @@ python migrate.py
 python migrate.py --keep-856
 ```
 
-The full run is resumable: if it is interrupted, re-running `python migrate.py` picks up from where it left off. Delete `migration_state.json` to start over from the beginning.
+The full run walks unsuppressed MARC instances in inventory in instance-UUID order, `BATCH_SIZE` at a time, and fetches each batch's SRS records in a single request. Paging by UUID rather than by offset means records can't be skipped or repeated when they change during the run, whether this script or someone else changes them.
+
+The full run is resumable: `migration_state.json` records the UUID of the last instance in the last completed batch. If the run is interrupted, re-running `python migrate.py` picks up after that instance. Delete `migration_state.json` to start over from the beginning. A state file from an earlier version of this script, which stored an offset, is treated as a fresh start.
+
+Re-running over records that were already migrated is safe. If their coral 856 fields were stripped, they no longer qualify and are skipped. If the 856 fields were kept with `--keep-856`, the holdings already created for those coral IDs are detected and left alone.
+
+Instances in inventory that have no SRS MARC record are logged as warnings ("No SRS MARC record found for instance …") and counted as skipped.
 
 ## Output files
 
